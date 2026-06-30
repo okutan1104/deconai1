@@ -16,7 +16,9 @@ export default function Home() {
 			margin: 0,
 			display: "flex",
 			justifyContent: "center",
-			align-items: "center",
+			WebkitBoxAlign: "center",
+			msFlexAlign: "center",
+			alignItems: "center",
 			height: "100vh"
 		}}>
 			<div style={{
