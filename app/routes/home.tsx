@@ -19,9 +19,6 @@ export function meta() {
   ];
 }
 
-// ── Cloudflare Turnstile の SITE KEY ──────────────────────────────
-// Cloudflare Dashboard → Turnstile → サイトを追加 → サイトキー をここに貼る
-const TURNSTILE_SITE_KEY = "YOUR_TURNSTILE_SITE_KEY";
 
 const SERVICES = [
   { tag: "EA",  title: "EA開発",               sub: "MQL5 / MetaTrader 5",  body: "エントリー〜資金管理〜リスク制御まで、検証済みロジックを安定稼働するEAに実装。XAUUSDからシンセティック指数まで対応。" },
@@ -72,82 +69,75 @@ function EquityCurve() {
   );
 }
 
-// ── コンタクトフォーム ───────────────────────────────────────────
+// ── コンタクトフォーム（Web3Forms 経由でメール送信）────────────
+//
+// セットアップ手順（2分で完了）:
+//   1. https://web3forms.com にアクセス
+//   2. 受信したいメールアドレスを入力 → 「Create Access Key」
+//   3. 届いたメールのリンクをクリックして認証
+//   4. 表示されたアクセスキーを下の WEB3FORMS_ACCESS_KEY に貼る
+//   5. デプロイして完了 — バックエンド・環境変数・ドメイン認証は不要
+//
+const WEB3FORMS_ACCESS_KEY = "59c29ce1-2881-42c9-bbed-0ba8630b0bae";
+
 function ContactForm() {
   const [status, setStatus] = useState<"idle" | "sending" | "done" | "error">("idle");
   const [errMsg, setErrMsg] = useState("");
-  const turnstileRef = useRef<HTMLDivElement>(null);
-  const widgetIdRef = useRef<string | null>(null);
-  const tokenRef = useRef<string>("");
-
-  // Turnstile ウィジェット初期化
-  useEffect(() => {
-    const init = () => {
-      const w = window as any;
-      if (!w.turnstile || !turnstileRef.current) return;
-      if (widgetIdRef.current) return; // 二重初期化防止
-      widgetIdRef.current = w.turnstile.render(turnstileRef.current, {
-        sitekey: TURNSTILE_SITE_KEY,
-        callback: (token: string) => { tokenRef.current = token; },
-        "expired-callback": () => { tokenRef.current = ""; },
-        theme: "dark",
-      });
-    };
-    // スクリプトがすでに読み込まれていれば即実行、なければ待機
-    if ((window as any).turnstile) {
-      init();
-    } else {
-      const interval = setInterval(() => {
-        if ((window as any).turnstile) { clearInterval(interval); init(); }
-      }, 300);
-      return () => clearInterval(interval);
-    }
-  }, []);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
-    const data = new FormData(form);
+    const fd = new FormData(form);
 
-    if (!tokenRef.current) {
-      setErrMsg("ボット確認が完了していません。チェックボックスを操作してください。");
+    // ── ハニーポット確認（BOTが _hp を埋めていたら即リターン）──
+    if (fd.get("_hp")) return;
+
+    // ── バリデーション ──
+    const name  = String(fd.get("name") ?? "").trim();
+    const email = String(fd.get("email") ?? "").trim();
+    if (!name || !email) {
+      setErrMsg("お名前とメールアドレスを入力してください。");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setErrMsg("メールアドレスの形式が正しくありません。");
       return;
     }
 
     setStatus("sending");
     setErrMsg("");
 
+    // ── Web3Forms へ POST（ブラウザから直接。バックエンド不要）──
     try {
-      const res = await fetch("/api/contact", {
+      const payload = {
+        access_key: WEB3FORMS_ACCESS_KEY,
+        subject: `【Decon AI 無料相談】${name} 様 / ${fd.get("topic")}`,
+        from_name: "Decon AI お問い合わせフォーム",
+        name,
+        email,
+        topic:   String(fd.get("topic")   ?? ""),
+        meeting: String(fd.get("meeting") ?? ""),
+        message: String(fd.get("message") ?? ""),
+        // Web3Forms のハニーポット（二重対策）
+        botcheck: "",
+      };
+
+      const res = await fetch("https://api.web3forms.com/submit", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name:           data.get("name"),
-          email:          data.get("email"),
-          topic:          data.get("topic"),
-          meeting:        data.get("meeting"),
-          message:        data.get("message"),
-          honeypot:       data.get("_hp"),        // ハニーポット
-          turnstileToken: tokenRef.current,
-        }),
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(payload),
       });
-      const json = await res.json<{ ok: boolean; error?: string }>();
-      if (json.ok) {
+      const json = await res.json() as { success: boolean; message?: string };
+
+      if (json.success) {
         setStatus("done");
       } else {
-        setStatus("error");
-        setErrMsg(
-          json.error === "turnstile_failed" ? "ボット確認に失敗しました。ページを再読み込みして再度お試しください。"
-          : json.error === "invalid_email"  ? "メールアドレスの形式が正しくありません。"
-          : "送信に失敗しました。しばらくしてから再度お試しください。"
-        );
-        // Turnstile リセット
-        (window as any).turnstile?.reset(widgetIdRef.current);
-        tokenRef.current = "";
+        throw new Error(json.message ?? "unknown");
       }
-    } catch {
+    } catch (err) {
+      console.error(err);
       setStatus("error");
-      setErrMsg("ネットワークエラーが発生しました。接続を確認してから再度お試しください。");
+      setErrMsg("送信に失敗しました。しばらくしてから再度お試しください。");
     }
   }
 
@@ -155,34 +145,36 @@ function ContactForm() {
     return (
       <div className="py-16 text-center">
         <p className="text-[#4FD1B5] font-semibold text-lg">送信しました</p>
-        <p className="mt-2 text-sm text-[#8B93A4]">内容を確認のうえ、1〜2営業日以内に日程調整のご連絡をいたします。</p>
+        <p className="mt-3 text-sm text-[#8B93A4]">
+          内容を確認のうえ、1〜2営業日以内に日程調整のご連絡をいたします。
+        </p>
       </div>
     );
   }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5" noValidate>
-      {/* ── ハニーポット（CSSで非表示、人間には見えない、BOTが埋める） ── */}
+
+      {/* ── ハニーポット（BOT対策：人間には見えない hidden フィールド）── */}
       <div aria-hidden="true" style={{ position: "absolute", left: "-9999px", opacity: 0, pointerEvents: "none" }}>
-        <label htmlFor="_hp">ここは入力しないでください</label>
-        <input id="_hp" name="_hp" type="text" tabIndex={-1} autoComplete="off" />
+        <input name="_hp" type="text" tabIndex={-1} autoComplete="off" />
       </div>
 
       <div className="grid sm:grid-cols-2 gap-4">
         <label className="block">
-          <span className="text-[11px] font-mono text-[#8B93A4]">お名前 *</span>
+          <span className="text-[11px] mono text-[#8B93A4]">お名前 *</span>
           <input required name="name" type="text" placeholder="山田 太郎"
-            className="mt-1.5 w-full rounded-md bg-[#0B0E14] border border-white/10 px-3 py-2.5 text-sm text-[#EDEAE0] outline-none focus:border-[#4FD1B5] transition-colors"/>
+            className="mt-1.5 w-full rounded-md bg-[#0B0E14] border border-white/10 px-3 py-2.5 text-sm text-[#EDEAE0] outline-none focus:border-[#4FD1B5] transition-colors" />
         </label>
         <label className="block">
-          <span className="text-[11px] font-mono text-[#8B93A4]">メールアドレス *</span>
+          <span className="text-[11px] mono text-[#8B93A4]">メールアドレス *</span>
           <input required name="email" type="email" placeholder="you@example.com"
-            className="mt-1.5 w-full rounded-md bg-[#0B0E14] border border-white/10 px-3 py-2.5 text-sm text-[#EDEAE0] outline-none focus:border-[#4FD1B5] transition-colors"/>
+            className="mt-1.5 w-full rounded-md bg-[#0B0E14] border border-white/10 px-3 py-2.5 text-sm text-[#EDEAE0] outline-none focus:border-[#4FD1B5] transition-colors" />
         </label>
       </div>
 
       <label className="block">
-        <span className="text-[11px] font-mono text-[#8B93A4]">ご相談内容</span>
+        <span className="text-[11px] mono text-[#8B93A4]">ご相談内容</span>
         <select name="topic"
           className="mt-1.5 w-full rounded-md bg-[#0B0E14] border border-white/10 px-3 py-2.5 text-sm text-[#EDEAE0] outline-none focus:border-[#4FD1B5] transition-colors">
           <option>EA開発</option>
@@ -194,11 +186,12 @@ function ContactForm() {
       </label>
 
       <div>
-        <span className="text-[11px] font-mono text-[#8B93A4]">ご希望の面談方法</span>
+        <span className="text-[11px] mono text-[#8B93A4]">ご希望の面談方法</span>
         <div className="mt-1.5 flex gap-3 flex-wrap">
           {["Google Meet", "Zoom"].map((m) => (
-            <label key={m} className="flex items-center gap-2 text-sm text-[#EDEAE0] rounded-md border border-white/10 px-3 py-2 cursor-pointer has-[:checked]:border-[#4FD1B5]">
-              <input type="radio" name="meeting" value={m} defaultChecked={m === "Google Meet"} className="accent-[#4FD1B5]"/>
+            <label key={m}
+              className="flex items-center gap-2 text-sm text-[#EDEAE0] rounded-md border border-white/10 px-3 py-2 cursor-pointer has-[:checked]:border-[#4FD1B5]">
+              <input type="radio" name="meeting" value={m} defaultChecked={m === "Google Meet"} className="accent-[#4FD1B5]" />
               {m}
             </label>
           ))}
@@ -206,13 +199,10 @@ function ContactForm() {
       </div>
 
       <label className="block">
-        <span className="text-[11px] font-mono text-[#8B93A4]">メッセージ</span>
+        <span className="text-[11px] mono text-[#8B93A4]">メッセージ</span>
         <textarea name="message" rows={4} placeholder="現状の課題や、実現したいことをお書きください"
-          className="mt-1.5 w-full rounded-md bg-[#0B0E14] border border-white/10 px-3 py-2.5 text-sm text-[#EDEAE0] outline-none focus:border-[#4FD1B5] transition-colors resize-none"/>
+          className="mt-1.5 w-full rounded-md bg-[#0B0E14] border border-white/10 px-3 py-2.5 text-sm text-[#EDEAE0] outline-none focus:border-[#4FD1B5] transition-colors resize-none" />
       </label>
-
-      {/* ── Cloudflare Turnstile ウィジェット ── */}
-      <div ref={turnstileRef} />
 
       {errMsg && (
         <p className="text-sm text-red-400 bg-red-400/10 border border-red-400/20 rounded-md px-3 py-2">{errMsg}</p>
